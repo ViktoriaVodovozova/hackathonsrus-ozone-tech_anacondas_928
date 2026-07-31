@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "smart-sorter"
+version = "0.4.0"
+description = "Geometry engine, lightweight digital twin and web MVP for robotic product sorting"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.24",
+  "pandas>=2.0",
+  "matplotlib>=3.7",
+  "Pillow>=10.0",
+  "PyYAML>=6.0"
+]
+
+[project.optional-dependencies]
+geometry = ["trimesh>=4.0", "shapely>=2.0"]
+app = ["gradio>=4.44,<7"]
+dev = ["pytest>=7.4"]
+all = ["trimesh>=4.0", "shapely>=2.0", "gradio>=4.44,<7", "pytest>=7.4"]
+
+[project.scripts]
+smart-sorter-classify = "smart_sorter.geometry.cli:main"
+smart-sorter-app = "smart_sorter.application.web:main"
+
+[tool.setuptools.packages.find]
+include = ["smart_sorter*"]

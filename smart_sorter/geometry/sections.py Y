@@ -1,0 +1,150 @@
+from __future__ import annotations
+import math
+import cv2
+import numpy as np
+import trimesh
+from shapely.geometry import Polygon, MultiPolygon
+from .config import SectionConfig
+from .models import SectionMetric
+
+AXES = (("X", np.array([1.,0.,0.])), ("Y", np.array([0.,1.,0.])), ("Z", np.array([0.,0.,1.])))
+
+def _largest_polygon(path2d) -> Polygon | None:
+    if path2d is None: return None
+    candidates = []
+    try:
+        candidates.extend(list(path2d.polygons_full))
+    except Exception:
+        pass
+    # Robust fallback for meshes whose path graph is imperfect.
+    try:
+        for line in path2d.discrete:
+            pts = np.asarray(line, dtype=float)
+            if len(pts) >= 4:
+                if np.linalg.norm(pts[0] - pts[-1]) > 1e-6:
+                    pts = np.vstack([pts, pts[0]])
+                poly = Polygon(pts)
+                if not poly.is_valid: poly = poly.buffer(0)
+                if not poly.is_empty: candidates.append(poly)
+    except Exception:
+        pass
+    flattened = []
+    for p in candidates:
+        if isinstance(p, MultiPolygon): flattened.extend(p.geoms)
+        else: flattened.append(p)
+    flattened = [p for p in flattened if p.area > 1e-8]
+    return max(flattened, key=lambda p: p.area) if flattened else None
+
+def extract_polygon(mesh: trimesh.Trimesh, axis_index: int, position: float) -> Polygon | None:
+    normal = np.zeros(3)
+    normal[axis_index] = 1.0
+    origin = np.zeros(3)
+    origin[axis_index] = position
+    
+    # Самая критичная точка: защита от падения при создании сечения
+    try:
+        section = mesh.section(plane_origin=origin, plane_normal=normal)
+    except Exception:
+        return None
+        
+    if section is None:
+        return None
+
+    # Агрессивная обработка ошибок при конвертации сечения в плоский полигон
+    try:
+        planar, _ = section.to_2D()
+        polygon = _largest_polygon(planar)
+        if polygon:
+            return polygon
+    except Exception:
+        pass
+
+    try:
+        planar, _ = section.to_planar()
+        polygon = _largest_polygon(planar)
+        if polygon:
+            return polygon
+    except Exception:
+        pass
+
+    # Финальный запасной план: просто собираем полигон из точек, игнорируя ошибки копланарности
+    try:
+        for line in section.discrete:
+            pts = np.asarray(line, dtype=float)
+            if len(pts) >= 4:
+                if np.linalg.norm(pts[0] - pts[-1]) > 1e-6:
+                    pts = np.vstack([pts, pts[0]])
+                poly = Polygon(pts)
+                if not poly.is_valid:
+                    poly = poly.buffer(0)
+                if not poly.is_empty:
+                    return poly
+    except Exception:
+        pass
+        
+    return None
+
+def polygon_metrics(poly: Polygon, cfg: SectionConfig) -> dict | None:
+    coords = np.asarray(poly.exterior.coords, dtype=np.float32)
+    if len(coords) < cfg.minimum_points: return None
+    perimeter = float(poly.length); area = float(poly.area)
+    if perimeter <= 1e-9 or area <= 1e-9: return None
+    (_, _), r_out = cv2.minEnclosingCircle(coords.reshape(-1,1,2))
+    min_xy, max_xy = coords.min(0), coords.max(0)
+    span = np.maximum(max_xy-min_xy, 1e-9)
+    padding = 0.08*float(max(span)); lo=min_xy-padding; hi=max_xy+padding
+    scale = (cfg.raster_size-1)/float(max(hi-lo))
+    pix=np.round((coords-lo)*scale).astype(np.int32)
+    mask=np.zeros((cfg.raster_size,cfg.raster_size),np.uint8); cv2.fillPoly(mask,[pix],255)
+    for ring in poly.interiors:
+        hp=np.round((np.asarray(ring.coords,np.float32)-lo)*scale).astype(np.int32); cv2.fillPoly(mask,[hp],0)
+    dist=cv2.distanceTransform(mask,cv2.DIST_L2,5)
+    _, maxv, _, maxloc=cv2.minMaxLoc(dist); r_in=float(maxv/scale)
+    circularity=float(4*math.pi*area/(perimeter*perimeter))
+    rect=cv2.minAreaRect(coords.reshape(-1,1,2)); w,h=rect[1]
+    aspect=float(min(w,h)/max(w,h)) if max(w,h)>1e-9 else 0.0
+    hull=poly.convex_hull; solidity=float(area/hull.area) if hull.area>1e-9 else 0.0
+    ratio=float(r_in/r_out) if r_out>1e-9 else 0.0
+    return dict(area=area, perimeter=perimeter, r_in=r_in, r_out=float(r_out), radius_ratio=ratio,
+                circularity=circularity, aspect_ratio=aspect, solidity=solidity)
+
+def analyze_sections(mesh: trimesh.Trimesh, cfg: SectionConfig) -> list[SectionMetric]:
+    bounds=mesh.bounds; ext=bounds[1]-bounds[0]
+    fractions=np.linspace(cfg.edge_margin,1-cfg.edge_margin,cfg.fractions)
+    raw=[]
+    for axis_idx,(axis_name,_) in enumerate(AXES):
+        axis_entries=[]
+        for f in fractions:
+            pos=float(bounds[0,axis_idx]+f*ext[axis_idx])
+            poly=extract_polygon(mesh,axis_idx,pos)
+            if poly is None: continue
+            m=polygon_metrics(poly,cfg)
+            if m is None: continue
+            axis_entries.append((f,pos,m))
+        if not axis_entries: continue
+        max_area=max(x[2]['area'] for x in axis_entries)
+        for f,pos,m in axis_entries:
+            if m['area'] < cfg.minimum_area_ratio*max_area: continue
+            accepted=(m['radius_ratio']>=cfg.radius_ratio_threshold and
+                      m['circularity']>=cfg.circularity_threshold and
+                      m['aspect_ratio']>=cfg.aspect_ratio_threshold)
+            raw.append(SectionMetric(axis_name,float(f),pos,m['area'],m['perimeter'],m['radius_ratio'],
+                m['circularity'],m['aspect_ratio'],m['solidity'],m['r_in'],m['r_out'],accepted))
+    return raw
+
+def infer_circular_section(metrics: list[SectionMetric], cfg: SectionConfig) -> tuple[bool,float,SectionMetric|None]:
+    if not metrics: return False,0.0,None
+    # Score rewards all three independent shape indicators.
+    for m in metrics:
+        m._score = float(0.55*m.radius_ratio + 0.30*min(m.circularity,1.0) + 0.15*m.aspect_ratio)  # type: ignore[attr-defined]
+    best=max(metrics,key=lambda x:x._score)  # type: ignore[attr-defined]
+    accepted=[m for m in metrics if m.accepted]
+    consistent=False
+    for axis in 'XYZ':
+        vals=sorted([m for m in accepted if m.axis==axis],key=lambda x:x.fraction)
+        for i,m in enumerate(vals):
+            neighbours=[n for n in vals if abs(n.fraction-m.fraction)<=cfg.consistency_delta]
+            if len(neighbours)>=cfg.minimum_consistent_slices:
+                consistent=True; break
+        if consistent: break
+    return consistent,float(best._score),best  # type: ignore[attr-defined]

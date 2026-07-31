@@ -1,0 +1,17 @@
+dimensions:
+  minimum_mm: [10.0, 10.0, 10.0]
+  maximum_descending_mm: [450.0, 320.0, 320.0]
+  strict_bounds: true
+sections:
+  fractions: 25
+  edge_margin: 0.05
+  raster_size: 512
+  minimum_points: 8
+  minimum_area_ratio: 0.005
+  circularity_threshold: 0.72
+  aspect_ratio_threshold: 0.78
+  radius_ratio_threshold: 0.80
+  minimum_consistent_slices: 2
+  consistency_delta: 0.08
+runtime:
+  random_seed: 42

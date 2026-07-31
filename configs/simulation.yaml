@@ -1,0 +1,9 @@
+fps: 12
+speed_factor: 1.0
+max_animations: 3
+pickup_position: [3.0, 2.0]
+home_position: [5.0, 3.65]
+zone_positions:
+  ACCEPT: [8.6, 3.3]
+  REPACK: [8.6, 2.0]
+  OVERSIZE: [8.6, 0.7]
