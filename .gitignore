@@ -8,3 +8,11 @@ __pycache__/
 build/
 dist/
 *.egg-info/
+.idea/
+.vscode/
+.env
+.env.*
+!.env.example
+/data/raw/Stl/
+/data/raw/Stl 2/
+/data/raw/Stl 3/
